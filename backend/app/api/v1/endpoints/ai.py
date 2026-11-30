@@ -12,10 +12,11 @@ from uuid import UUID
 
 from app.api import deps
 from app.core import ai
+from app.core.feedback_learning import few_shot_prompt_block
 from app.core.scheduling import (
     SPRINT_WEEKDAYS,
     next_weekdays,
-    resolve_task_due_date,
+    resolve_task_due_date_with_reason,
     weekday_loads,
 )
 from app.crud import crud_embedding, crud_audit, crud_issue, crud_issue_summary, crud_project, crud_user, crud_issue_link
@@ -268,7 +269,7 @@ async def auto_schedule(
             content_text = "\n".join(
                 part for part in (task.title or "", task.description or "", summary_text or "") if part
             )
-            due_date = await resolve_task_due_date(
+            due_date, placement_reason = await resolve_task_due_date_with_reason(
                 db,
                 current_user,
                 priority=task.priority,
@@ -279,7 +280,8 @@ async def auto_schedule(
             try:
                 issue_obj = await crud_issue.get(db, id=task.id)
                 if issue_obj:
-                    if issue_obj.due_date != due_date:
+                    previous_due = issue_obj.due_date
+                    if previous_due != due_date:
                         await crud_issue.update(
                             db, db_obj=issue_obj, obj_in=IssueUpdate(due_date=due_date)
                         )
@@ -293,6 +295,9 @@ async def auto_schedule(
                                 "title": issue_obj.title,
                                 "changes": ["due_date"],
                                 "via": "ai_scheduler",
+                                "previous_due_date": previous_due.isoformat() if previous_due else None,
+                                "new_due_date": due_date.isoformat(),
+                                "placement_reason": placement_reason,
                             },
                         )
                     loads[due_date.astimezone(tz).date()] = loads.get(due_date.astimezone(tz).date(), 0) + 1
@@ -872,12 +877,14 @@ async def auto_triage(
     """
     Suggest priority and labels for an issue using LLM.
     """
+    few_shots = few_shot_prompt_block(getattr(current_user, "preferences", None) or {})
+    few_shot_block = f"\n\n{few_shots}\n" if few_shots else ""
     prompt = f"""
     Analyze the following software issue and suggest a Priority (LOW, MEDIUM, HIGH, URGENT) and a list of labels.
     
     Title: {request.title}
     Description: {request.description}
-    
+    {few_shot_block}
     Output JSON only: {{ "priority": "...", "labels": [...] }}
     """
     

@@ -10,6 +10,7 @@ class UserBase(BaseModel):
     role: str = "member"
     timezone: Optional[str] = "UTC"
     email_automation_enabled: Optional[bool] = True
+    preferences: Optional[dict] = None
 
 
 class UserCreate(UserBase):

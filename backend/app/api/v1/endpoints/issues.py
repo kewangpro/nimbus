@@ -126,10 +126,19 @@ async def update_issue(
     issue = await crud_issue.update(db=db, db_obj=issue, obj_in=issue_in)
     
     changes = []
+    field_diffs = {}
     for field, old_val in old_data.items():
         new_val = getattr(issue, field)
         if old_val != new_val:
             changes.append(field)
+            if field in ("due_date", "priority"):
+                def _ser(v):
+                    if v is None:
+                        return None
+                    if hasattr(v, "isoformat"):
+                        return v.isoformat()
+                    return str(v)
+                field_diffs[field] = {"old": _ser(old_val), "new": _ser(new_val)}
 
     await crud_audit.log_action(
         db, 
@@ -137,7 +146,12 @@ async def update_issue(
         current_user.id, 
         "issue", 
         issue.id,
-        details={"title": issue.title, "changes": changes}
+        details={
+            "title": issue.title,
+            "changes": changes,
+            "via": "user",
+            **({"field_diffs": field_diffs} if field_diffs else {}),
+        }
     )
     await manager.broadcast(json.dumps({"type": "ISSUE_UPDATED", "data": str(issue.id)}))
     return issue

@@ -1,6 +1,6 @@
-from sqlalchemy import Boolean, Column, Integer, String, DateTime, Enum
+from sqlalchemy import Boolean, Column, Integer, String, DateTime, Enum, JSON
 from sqlalchemy.sql import func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
 import enum
 
@@ -29,5 +29,10 @@ class User(Base):
     is_superuser = Column(Boolean(), default=False)
     role = Column(String, default=UserRole.MEMBER, nullable=False)
     timezone = Column(String, default="UTC", nullable=False)
+    preferences = Column(
+        JSON().with_variant(JSONB, "postgresql").with_variant(JSON, "sqlite"),
+        nullable=True,
+        default=dict,
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

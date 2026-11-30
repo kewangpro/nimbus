@@ -26,7 +26,9 @@ Actions related to task (issue) management within projects.
 | `issue.update` | When an issue is updated (e.g., status changed, assignee updated, description modified). |
 | `issue.delete` | When an issue is permanently removed from the system. |
 | `issue.backfill` | When AI embeddings are backfilled for existing issues. |
-| `issue.update` (`via: ai_scheduler`) | When [AI Schedule](UX_Design.md) changes an issue `due_date`. Stored as `issue.update` with `details.via = "ai_scheduler"`; Activity stats may roll these up as a virtual `ai_schedule` count. |
+| `issue.update` (`via: ai_scheduler`) | When [AI Schedule](UX_Design.md) changes an issue `due_date`. Includes `previous_due_date`, `new_due_date`, and `placement_reason`. Activity stats may roll these up as a virtual `ai_schedule` count. |
+| `issue.update` (`via: user`) | Manual issue edits. Due date / priority changes include `field_diffs` with old/new values. |
+| `task.feedback` | When a user submits schedule/priority feedback from the issue detail **Feedback** button. |
 
 ### 👤 User & Auth
 Actions related to user accounts and authentication.
@@ -67,7 +69,10 @@ Each audit log entry captures:
 - `details`: Rich contextual metadata including:
     - `title` / `name`: The human-readable identifier of the entity (persisted even if the entity is deleted).
     - `changes`: An array of field names that were modified during an update (e.g., `["status", "priority", "due_date"]`).
-    - `via`: Identifies the system/tool that triggered the update (e.g., `ai_scheduler`).
+    - `via`: Identifies the system/tool that triggered the update (e.g., `ai_scheduler`, `user`).
+    - `previous_due_date` / `new_due_date` / `placement_reason`: On AI Schedule due-date moves.
+    - `field_diffs`: On user edits of `due_date` / `priority` (`{ old, new }`).
+    - `schedule_rating` / `priority_rating`: On `task.feedback`.
     - `email_subject`: For tasks created from email.
     - `filename`: For file uploads.
     - `error_class`: Classification of integration errors (`"transient"` vs `"permanent"`).

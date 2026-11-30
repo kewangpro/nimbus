@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 from typing import Dict, Any, Optional
 from app.core import ai
+from app.core.feedback_learning import few_shot_prompt_block
 from app.schemas.issue import IssueCreate
 from app.models.issue import IssuePriority
 
@@ -18,7 +19,12 @@ class EmailProcessor:
             "- 'due_date': 'YYYY-MM-DD' or null. ONLY suggest a due date if there is a clear, explicit actionable deadline mentioned in the email (e.g., 'submit by July 15', 'due next Tuesday'). DO NOT use the email's publication date, sent date, or general calendar dates mentioned in newsletters/updates as a due date. If no explicit deadline is mentioned, or the deadline is already past or more than 10 weekdays away, return null."
         )
 
-    async def extract_task(self, subject: str, body: str) -> Optional[Dict[str, Any]]:
+    async def extract_task(
+        self,
+        subject: str,
+        body: str,
+        preferences: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         # Truncate extremely long email bodies to prevent stalling or crashing the local LLM
         max_body_len = 10000
         if len(body) > max_body_len:
@@ -26,10 +32,13 @@ class EmailProcessor:
             body = body[:max_body_len] + "\n\n... [Email body truncated by Nimbus for length] ..."
 
         current_date = datetime.now().strftime("%Y-%m-%d")
+        few_shots = few_shot_prompt_block(preferences)
+        few_shot_block = f"\n\n{few_shots}\n" if few_shots else ""
         system_prompt = (
             f"{self.base_system_prompt}\n\n"
             f"The current date is {current_date}. If a date is mentioned without a year, "
             f"infer the most logical year relative to today."
+            f"{few_shot_block}"
         )
         prompt = f"Email Subject: {subject}\n\nEmail Body:\n{body}"
         

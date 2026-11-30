@@ -28,8 +28,11 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { CalendarIcon, Trash2, Loader2, Save, AlertCircle, CheckCircle2, CalendarDays, UserMinus, HelpCircle } from "lucide-react"
+import { CalendarIcon, Trash2, Loader2, Save, AlertCircle, CheckCircle2, CalendarDays, UserMinus, HelpCircle, MessageSquarePlus } from "lucide-react"
 import { toast } from "sonner"
+
+type ScheduleRating = "ok" | "too_late" | "too_early" | "unset"
+type PriorityRating = "ok" | "too_high" | "too_low" | "unset"
 
 interface IssueDetailModalProps {
     issue: Issue | null
@@ -58,6 +61,16 @@ export function IssueDetailModal({ issue, isOpen, onClose, onUpdate }: IssueDeta
     const [summaryLoading, setSummaryLoading] = useState(false)
     const [dependencies, setDependencies] = useState<Issue[]>([])
     const [dependencyLoading, setDependencyLoading] = useState(false)
+    const [showFeedback, setShowFeedback] = useState(false)
+    const [feedbackLoading, setFeedbackLoading] = useState(false)
+    const [existingFeedback, setExistingFeedback] = useState<{
+        schedule_rating: ScheduleRating
+        priority_rating: PriorityRating
+    } | null>(null)
+    const [scheduleRating, setScheduleRating] = useState<ScheduleRating>("unset")
+    const [priorityRating, setPriorityRating] = useState<PriorityRating>("unset")
+    const [feedbackComment, setFeedbackComment] = useState("")
+    const [showFeedbackComment, setShowFeedbackComment] = useState(false)
 
     // Fetch users on open
     useEffect(() => {
@@ -82,6 +95,12 @@ export function IssueDetailModal({ issue, isOpen, onClose, onUpdate }: IssueDeta
         setCurrentIssueId(issue.id)
         setAiSummary(null)
         setDependencies([])
+        setShowFeedback(false)
+        setExistingFeedback(null)
+        setScheduleRating("unset")
+        setPriorityRating("unset")
+        setFeedbackComment("")
+        setShowFeedbackComment(false)
     }
 
     useEffect(() => {
@@ -94,6 +113,20 @@ export function IssueDetailModal({ issue, isOpen, onClose, onUpdate }: IssueDeta
                 if (res.data) setAiSummary(res.data)
             })
             .catch(console.error)
+        api.get(`/feedback/task/${issue.id}`)
+            .then(res => {
+                if (res.data) {
+                    setExistingFeedback({
+                        schedule_rating: res.data.schedule_rating,
+                        priority_rating: res.data.priority_rating,
+                    })
+                    setScheduleRating(res.data.schedule_rating || "unset")
+                    setPriorityRating(res.data.priority_rating || "unset")
+                } else {
+                    setExistingFeedback(null)
+                }
+            })
+            .catch(() => setExistingFeedback(null))
     }, [isOpen, issue?.id])
 
     const handleSave = async () => {
@@ -168,6 +201,34 @@ export function IssueDetailModal({ issue, isOpen, onClose, onUpdate }: IssueDeta
             toast.error("Failed to reschedule")
         } finally {
             setLoading(false)
+        }
+    }
+
+    const handleSubmitFeedback = async () => {
+        if (!issue) return
+        if (scheduleRating === "unset" && priorityRating === "unset" && !feedbackComment.trim()) {
+            toast.error("Pick a schedule or priority rating, or add a comment")
+            return
+        }
+        setFeedbackLoading(true)
+        try {
+            const res = await api.post("/feedback/task", {
+                issue_id: issue.id,
+                schedule_rating: scheduleRating,
+                priority_rating: priorityRating,
+                comment: feedbackComment.trim() || null,
+            })
+            setExistingFeedback({
+                schedule_rating: res.data.schedule_rating,
+                priority_rating: res.data.priority_rating,
+            })
+            setShowFeedback(false)
+            toast.success("Thanks — this helps improve scheduling")
+        } catch (err) {
+            console.error(err)
+            toast.error("Failed to send feedback")
+        } finally {
+            setFeedbackLoading(false)
         }
     }
 
@@ -336,6 +397,107 @@ export function IssueDetailModal({ issue, isOpen, onClose, onUpdate }: IssueDeta
                             >
                                 <CalendarIcon className="h-4 w-4" />
                                 {dueDate ? format(parseISO(dueDate), "PPP") : "No due date set"}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                            <div>
+                                <Label>Schedule & priority feedback</Label>
+                                {existingFeedback && (
+                                    <div className="text-xs text-muted-foreground mt-0.5">Feedback sent — you can update it.</div>
+                                )}
+                            </div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setShowFeedback((v) => !v)}
+                            >
+                                <MessageSquarePlus className="h-4 w-4 mr-1.5" />
+                                {existingFeedback ? "Update Feedback" : "Feedback"}
+                            </Button>
+                        </div>
+                        {showFeedback && (
+                            <div className="border rounded-md p-3 bg-muted/10 space-y-3">
+                                <div className="text-sm font-medium">Was this prioritized and scheduled well?</div>
+                                <div className="space-y-2">
+                                    <div className="text-xs font-medium text-muted-foreground">Schedule</div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {([
+                                            ["ok", "Looks good"],
+                                            ["too_late", "Too late"],
+                                            ["too_early", "Too early"],
+                                        ] as const).map(([value, label]) => (
+                                            <Button
+                                                key={value}
+                                                type="button"
+                                                size="sm"
+                                                variant={scheduleRating === value ? "default" : "outline"}
+                                                onClick={() => setScheduleRating(value)}
+                                            >
+                                                {label}
+                                            </Button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div className="space-y-2">
+                                    <div className="text-xs font-medium text-muted-foreground">Priority</div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {([
+                                            ["ok", "Looks good"],
+                                            ["too_high", "Too high"],
+                                            ["too_low", "Too low"],
+                                        ] as const).map(([value, label]) => (
+                                            <Button
+                                                key={value}
+                                                type="button"
+                                                size="sm"
+                                                variant={priorityRating === value ? "default" : "outline"}
+                                                onClick={() => setPriorityRating(value)}
+                                            >
+                                                {label}
+                                            </Button>
+                                        ))}
+                                    </div>
+                                </div>
+                                {showFeedbackComment ? (
+                                    <Textarea
+                                        value={feedbackComment}
+                                        onChange={(e) => setFeedbackComment(e.target.value)}
+                                        placeholder="Optional comment"
+                                        className="min-h-[72px]"
+                                    />
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="text-xs text-muted-foreground underline"
+                                        onClick={() => setShowFeedbackComment(true)}
+                                    >
+                                        Add a comment
+                                    </button>
+                                )}
+                                <div className="flex justify-end gap-2">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={() => setShowFeedback(false)}
+                                        disabled={feedbackLoading}
+                                    >
+                                        Cancel
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        onClick={handleSubmitFeedback}
+                                        disabled={feedbackLoading}
+                                    >
+                                        {feedbackLoading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                                        Submit
+                                    </Button>
+                                </div>
                             </div>
                         )}
                     </div>

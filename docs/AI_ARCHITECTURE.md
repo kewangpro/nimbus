@@ -3,7 +3,35 @@
 ## 1. Overview
 The AI layer is **additive** — the core project management system works without it. Intelligence is applied asynchronously using **local LLMs via MLX on Apple Silicon**, ensuring complete privacy and zero inference cost. Long-running AI tasks are processed by a Redis-backed background worker.
 
-Email intelligence is powered by the same AI pipeline: incoming emails are parsed and structured by the default chat model into tasks, using the user's IMAP inbox via XOAUTH2.
+Email intelligence is powered by the same AI pipeline: incoming emails are parsed and structured by the default chat model into tasks, using the user's IMAP inbox via XOAUTH2. Sprint day placement is **deterministic** (`app.core.scheduling`) — shared by email create and AI Schedule — and improves from per-user **Feedback** preferences without fine-tuning model weights.
+
+```mermaid
+flowchart TB
+  subgraph chat [Chat LLM via MLX]
+    plan[AI Plan]
+    triage[Triage]
+    summary[Summary]
+    emailExtract[Email extract]
+    filters[NL filters]
+  end
+  subgraph place [Shared placement app.core.scheduling]
+    resolve[resolve_task_due_date]
+    placeFn[place_on_sprint]
+  end
+  subgraph learn [Feedback learning]
+    btn[Issue Feedback button]
+    table[task_feedback]
+    prefs[User.preferences]
+  end
+  emailExtract --> resolve
+  plan -.->|suggested dates then issues| resolve
+  scheduleBtn[AI Schedule] --> resolve
+  resolve --> placeFn
+  btn --> table --> prefs
+  prefs --> placeFn
+  prefs --> emailExtract
+  prefs --> triage
+```
 
 ---
 
@@ -51,6 +79,24 @@ CREATE TABLE issue_links (
 );
 ```
 
+**Task feedback** (explicit schedule/priority ratings from the issue detail modal):
+```sql
+CREATE TABLE task_feedback (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issue_id UUID NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    schedule_rating VARCHAR NOT NULL,  -- ok | too_late | too_early | unset
+    priority_rating VARCHAR NOT NULL, -- ok | too_high | too_low | unset
+    comment TEXT,
+    context JSONB,                    -- snapshot: due_date, priority, source, placement_reason, ...
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (user_id, issue_id)
+);
+```
+
+**User preferences** (aggregated learning state on `users.preferences` JSONB): `schedule.late_bias`, `schedule.prefer_early_keywords`, `schedule.shrink_pool`, `priority.email_default_shift`, `examples[]`, `feedback_count`.
+
 ---
 
 ## 4. AI Feature Implementation
@@ -59,6 +105,7 @@ CREATE TABLE issue_links (
 *   **Input:** Issue `title` + `description`.
 *   **Output:** Suggested `priority` (`URGENT`, `HIGH`, `MEDIUM`, `LOW`).
 *   **Trigger:** Wand (🪄) button in Create Issue dialog.
+*   **Learning:** When present, `User.preferences.examples` from task Feedback are appended as few-shots so priority suggestions track user corrections.
 
 ### 4.2 AI Project Planner
 *   **Input:** Unstructured natural language plan.
@@ -66,7 +113,7 @@ CREATE TABLE issue_links (
 *   **Scheduling:** Distributes tasks across the next 5 business days (Mon-Fri), respecting existing load.
 
 ### 4.3 AI Scheduler
-*   **Shared placement (`app.core.scheduling`):** Same engine as new-email task dating — `resolve_task_due_date` / `place_on_sprint`. Content deadlines and lightest-day load balancing apply identically on create and on Schedule. Time-sensitive content without a pinable deadline (e.g. upcoming earnings calendars) prefers the first two weekdays instead of landing late in the sprint.
+*   **Shared placement (`app.core.scheduling`):** Same engine as new-email task dating — `resolve_task_due_date` / `place_on_sprint` (with `placement_reason`). Content deadlines and lightest-day load balancing apply identically on create and on Schedule. Time-sensitive content without a pinable deadline (e.g. upcoming earnings calendars) prefers the first two weekdays instead of landing late in the sprint.
 *   **Input:** Open (non-done, non-canceled) issues that are unscheduled, scheduled for today/future, or mis-scheduled far in the future. Uses title, description/AI summary, and priority (not a separate chat completion for day buckets).
 *   **Constraint:** Overdue tasks (due before today) are **excluded** from the rescheduling pool.
 *   **Output:** Optimized `due_date` for every issue in the pool.
@@ -74,9 +121,38 @@ CREATE TABLE issue_links (
     *   **Capacity:** Scalable to **150 tasks**, processed in batches of 20 for progress commits.
     *   **Content Deadlines:** Explicit actionable deadlines in task/email text (e.g. "submit by 2026-10-15") are pinned to that sprint weekday. Newsletter publication/sent dates without deadline keywords are ignored (not pinned).
     *   **Time-Sensitive Early Placement:** Without a pinable deadline, urgent/high priority and time-sensitive content (e.g. upcoming earnings calendars, reminders, near/past event `MM/DD` dates) prefer the first two weekdays so they do not land late in the sprint.
-    *   **Total Sprint Balance:** Other tasks go to the lightest weekday across the 10-day sprint. Far-future and unscheduled tasks are placed first.
+    *   **Learned preferences:** Per-user `User.preferences` aggregated from issue-detail **Feedback** (`task_feedback`) can force early placement or shrink the load-balance pool; few-shots are injected into email extract and triage prompts.
+    *   **Total Sprint Balance:** Other tasks go to the lightest weekday across the 10-day sprint (or a shorter pool when the user has a high late-bias). Far-future and unscheduled tasks are placed first.
     *   **Live UI Updates & Sprint Bounding:** The frontend polls `GET /issues/` every 4 seconds while the schedule request is in-flight. The sprint view is bounded to a 2-week window with an indicator for tasks outside the plan.
     *   **Real-Time Progress Endpoint:** Exposes `GET /api/v1/ai/schedule/progress` returning `{ "status": "idle" | "running" | "done", "processed": int, "total": int, "percent": int }` polled every 750ms by the frontend.
+    *   **Provenance:** AI Schedule audits include `previous_due_date`, `new_due_date`, and `placement_reason` (`pinned_deadline` | `prefer_early` | `load_balance`).
+
+```mermaid
+flowchart TD
+  start[Content + priority + User.preferences] --> deadline{Keyword deadline in text?}
+  deadline -->|yes| pin[Pin to sprint weekday reason pinned_deadline]
+  deadline -->|no| early{Urgent/high OR time-sensitive OR learned prefer_early?}
+  early -->|yes| earlyDays[Lightest of first 2 weekdays reason prefer_early]
+  early -->|no| pool[Lightest day in sprint pool 10 or 5 if shrink_pool reason load_balance]
+  pin --> due[due_date]
+  earlyDays --> due
+  pool --> due
+```
+
+### 4.3.1 Task Feedback Learning Loop
+*   **UI:** Issue detail modal — **Schedule & priority feedback** block under Due Date (separate from Complete and AI Summary).
+*   **Capture:** **Feedback** button → `POST /feedback/task` (upsert per user+issue) with `schedule_rating` / `priority_rating`, optional comment, and a context snapshot (due date, priority, source, last AI placement meta).
+*   **Aggregate:** On write, recompute `User.preferences` (`late_bias`, `prefer_early_keywords`, `shrink_pool`, `examples`, priority shift hints).
+*   **Apply:** Shared `place_on_sprint` reads preferences; email extraction and `/ai/triage` append few-shot examples. No model fine-tuning in v1.
+*   **APIs:** `POST /feedback/task`, `GET /feedback/task/{issue_id}`.
+
+```mermaid
+flowchart LR
+  modal[Issue detail Feedback] -->|POST /feedback/task| upsert[Upsert task_feedback]
+  upsert --> agg[recompute User.preferences]
+  agg --> sched[place_on_sprint early / shrink pool]
+  agg --> prompts[Email extract + triage few-shots]
+```
 
 ### 4.4 Semantic Search
 *   **Input:** User query string.
@@ -111,7 +187,8 @@ CREATE TABLE issue_links (
     *   **Task Description:** Stores the original email body to preserve full email context. All emails pass through `app.core.email_utils.extract_email_body_from_message` to strip `<style>`/`<script>` blocks, normalize whitespace, and detect/recover readable text from emails that dump CSS stylesheets into plain text.
     *   **AI Summary (`IssueSummary`):** Stores the AI-generated concise summary and key takeaways, which is linked to the issue and immediately rendered under the **AI Summary** section in the UI.
 *   **Prompting Strategy:** Uses an advanced system prompt with explicit **negative constraints** (ignore boilerplate, marketing footers, "Unsubscribe" links) and **few-shot examples** of both actionable tasks and non-actionable advertisements (which should return `{}`).
-*   **Due Date Extraction Policy:** To prevent tasks from being created as already-overdue, the extractor only suggests `due_date` for a clear, explicit actionable deadline (e.g., "submit by July 15", "due next Tuesday"). Newsletter publication/sent dates and bare calendar lists are ignored (`null`). Final dating uses shared `app.core.scheduling`: keyword deadlines are pinned; time-sensitive content prefers early weekdays; everything else load-balances into the current 2-week sprint.
+*   **Due Date Extraction Policy:** To prevent tasks from being created as already-overdue, the extractor only suggests `due_date` for a clear, explicit actionable deadline (e.g., "submit by July 15", "due next Tuesday"). Newsletter publication/sent dates and bare calendar lists are ignored (`null`). Final dating uses shared `app.core.scheduling`: keyword deadlines are pinned; time-sensitive content and learned preferences prefer early weekdays; everything else load-balances into the current 2-week sprint (pool may shrink when `shrink_pool` is set).
+*   **Learned few-shots:** When `User.preferences.examples` exist, they are appended to the email extraction system prompt so priority/scheduling judgments reflect prior Feedback.
 *   **Parsing Resilience:**
     *   **Level 1:** Standard JSON parse after pre-cleaning (removing markdown code blocks and trailing comments).
     *   **Level 2:** Fallback to `ast.literal_eval` to handle AI-generated "JSON" that uses single quotes.
@@ -154,9 +231,22 @@ CREATE TABLE issue_links (
 4. For each email found:
    - Fetch only lightweight headers (`Message-ID`, `Subject`, `Date`) first to extract the unique `Message-ID`.
    - If the `Message-ID` is in the processed set, skip it immediately.
-   - If new: fetch the full body → extract task with `email_processor` → create issue in user's "General" project (embedding deferred) with original email body as `description` and AI summary stored in `IssueSummary` → write `email.task_created` with `Message-ID` → mark as read (`\Seen`) → then generate the vector embedding. Deferring the embed avoids poll timeouts that previously left duplicate issues without summaries.
+   - If new: fetch the full body → extract task with `email_processor` (including user preference few-shots) → resolve due date via shared `app.core.scheduling` → create issue in user's "General" project (embedding deferred) with original email body as `description` and AI summary stored in `IssueSummary` → write `email.task_created` with `Message-ID` → mark as read (`\Seen`) → then generate the vector embedding. Deferring the embed avoids poll timeouts that previously left duplicate issues without summaries.
    - Filtered non-actionable emails (`email.ignored`) and permanent processing errors (`email.task_creation_failed`) mark the email `\Seen` and write to `AuditLog` to prevent future re-processing and isolate poison pills.
    - Transient network/timeout errors during message processing leave the email `UNSEEN` and abort the remaining batch, allowing the 60-second worker to automatically retry.
+
+```mermaid
+flowchart TD
+  poll[Poll UNSEEN SINCE 7d] --> hdr[Header Message-ID check]
+  hdr -->|seen| skip[Skip]
+  hdr -->|new| body[Fetch body]
+  body --> extract[email_processor + preference few-shots]
+  extract -->|empty| ignore[email.ignored + Seen]
+  extract -->|task| place[resolve_task_due_date]
+  place --> create[Create issue + IssueSummary]
+  create --> audit[email.task_created + Seen]
+  audit --> embed[Embedding]
+```
 
 
 ---

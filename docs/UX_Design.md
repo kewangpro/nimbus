@@ -24,9 +24,26 @@
 ### 3.1 Dashboard Layout
 *   **Sidebar (left):** Primary navigation.
     *   **My Calendar** — Global, user-centric sprint timeline.
+    *   **Inbox** — Under My Calendar.
     *   **Projects** — List of all projects. Clicking opens the project workspace.
     *   **User Profile / Settings** — Logout and preferences (including email automation toggle).
 *   **Main Content Area:** Dynamic based on sidebar selection.
+*   **Header:** Smart Search, AI Plan, Activity / Audit Logs, user menu.
+
+```
++------------------------------------------------------------------+
+|  [Smart Search...]          [AI Plan]  [Activity]  [User]        |
++----------+-------------------------------------------------------+
+| SIDEBAR  |  MAIN CONTENT                                         |
+|          |                                                       |
+| Calendar |  (Calendar | Board | List | Inbox)                    |
+| Inbox    |                                                       |
+| Projects |                                                       |
+|  - Gen.  |                                                       |
+|  - ...   |                                                       |
+| Settings |                                                       |
++----------+-------------------------------------------------------+
+```
 
 ### 3.2 View Contexts
 
@@ -36,10 +53,39 @@
 *   Outlier indicator: Dropdown menu displaying tasks scheduled outside this plan window ("Older than this plan" and "Beyond this sprint") with one-click issue detail inspection.
 *   Visual indicators: project context on each card, overdue highlights.
 
+```
++------------------------------------------------------------------+
+| My Calendar          [Show Weekends] [Show Completed]            |
+|                      [N outside this plan v]  [AI Schedule]      |
+|                      [======== progress bar (while running) ===] |
++--------+--------+--------+--------+--------+--------+------------+
+| Mon 10 | Tue 11 | Wed 12 | Thu 13 | Fri 14 | Mon 17 |  ...  -> |
+| +----+ | +----+ |        | +----+ |        | +----+ |            |
+| |Task| | |Task| |        | |Task| |        | |Task| |            |
+| +----+ | +----+ |        | +----+ |        | +----+ |            |
++--------+--------+--------+--------+--------+--------+------------+
+```
+
 **Project Workspace**
 *   **Board:** Kanban for workflow management.
 *   **List:** High-density sortable table.
 
+```
+Board:
++-------------+  +-------------+  +-------------+  +-------------+
+| Todo        |  | In Progress |  | Done        |  | Canceled    |
+| +---------+ |  | +---------+ |  |             |  |             |
+| | card    | |  | | card    | |  |             |  |             |
+| +---------+ |  | +---------+ |  |             |  |             |
++-------------+  +-------------+  +-------------+  +-------------+
+
+List:
++------+----------+--------+----------+----------+
+| Pri  | Title    | Status | Due      | Assignee |
++------+----------+--------+----------+----------+
+|  *   | Task A   | Todo   | Nov 12   | Ke       |
++------+----------+--------+----------+----------+
+```
 
 ### 3.3 My Inbox View
 
@@ -49,17 +95,59 @@
     *   Responsive grid of recent emails (subject, from, date, snippet).
     *   "Task" button on each email card.
 *   **Action:** Clicking "Task" uses AI to extract task details and creates it in the **"General"** project.
-
-
 *   **Refresh button** (↻) to re-fetch latest emails.
 *   Empty state: "No recent emails found. Your inbox is clear or SSO isn't fully linked."
 
+```
++------------------------------------------------------------------+
+| Inbox                                              [Refresh]     |
++---------------------------+---------------------------+----------+
+| Subject / From / Date     | Subject / From / Date     |          |
+| Snippet...                | Snippet...                |   ...    |
+|              [+ Task]     |              [+ Task]     |          |
++---------------------------+---------------------------+----------+
+```
+
 ### 3.4 User Settings
 *   **Email Automation:** Checkbox to enable/disable automatic background email polling.
-    *   When **enabled**: Background worker polls every minute for UNSEEN emails from the last 3 days and creates tasks automatically.
+    *   When **enabled**: Background worker polls every minute for UNSEEN emails from the last **7 days** and creates tasks automatically.
     *   When **disabled**: No automatic polling; manual inbox access is still available.
 
-### 3.5 AI Feature Access Points
+### 3.5 Issue Detail Modal (task card)
+
+Primary surface for editing a task, AI Summary, dependencies, and **Schedule & priority feedback**. Feedback sits under Due Date — not beside Generate Summary, and not after Complete.
+
+```
++----------------------------------------------------------+
+| Title                                         [Overdue?] |
+| id • Created MMM d, yyyy                                 |
++----------------------------------------------------------+
+| (if overdue)  Due on MMM d   [Do Today]  [Complete]     |
++----------------------------------------------------------+
+| Project              | Assign To                         |
+| Status               | Priority                          |
+| Due Date             |  (click to edit)                  |
+|                                                          |
+| Schedule & priority feedback          [Feedback]         |
+| +------------------------------------------------------+ |
+| | Was this prioritized and scheduled well?             | |
+| | Schedule: [Looks good] [Too late] [Too early]        | |
+| | Priority: [Looks good] [Too high] [Too low]          | |
+| | Add a comment...                    [Cancel][Submit] | |
+| +------------------------------------------------------+ |
+|                                                          |
+| AI Summary                         [Generate Summary]    |
+| +------------------------------------------------------+ |
+| | summary text / next steps                            | |
+| +------------------------------------------------------+ |
+| Description                                              |
+| Dependencies                     [Detect Dependencies]   |
++----------------------------------------------------------+
+| [Delete]                                    [Close/Save] |
++----------------------------------------------------------+
+```
+
+### 3.6 AI Feature Access Points
 
 #### 🤖 AI Planner
 *   **Location:** Global header "AI Plan" button.
@@ -68,14 +156,15 @@
 
 #### 📅 AI Schedule
 *   **Location:** Calendar view "AI Schedule" button.
-*   **Interaction:** One click to redistribute open/unscheduled tasks across the next 10 business days using the same placement rules as new-email tasks — pinned content deadlines, early days for urgent/high and time-sensitive content (e.g. upcoming earnings), otherwise lightest-day balance (scalable up to 150). Displays real-time progress bar with live task counters (polling `/ai/schedule/progress`) and live 4-second calendar polling. **Overdue tasks are skipped** to respect their original deadlines.
+*   **Interaction:** One click to redistribute open/unscheduled tasks across the next 10 business days using the same placement rules as new-email tasks — pinned content deadlines, early days for urgent/high, time-sensitive content (e.g. upcoming earnings), and learned Feedback preferences, otherwise lightest-day balance (scalable up to 150). Displays real-time progress bar with live task counters (polling `/ai/schedule/progress`) and live 4-second calendar polling. **Overdue tasks are skipped** to respect their original deadlines.
 
 #### 🔎 Smart Search
 *   **Location:** Global header "Smart Search..." input.
 *   **Interaction:** Semantic search across all issues using vector embeddings.
 
 #### 🪄 Other AI Tools (in Issue Detail / Create dialogs)
-*   **Auto-Triage:** Suggests priority on new issues.
+*   **Schedule & priority feedback:** Control under **Due Date** on the issue detail modal (not tied to Complete or AI Summary). Rates whether schedule/priority feel right (`Looks good` / too late|early / too high|low); optional comment; upserts per user+issue and trains future scheduling/triage preferences.
+*   **Auto-Triage:** Suggests priority on new issues (prompt may include user Feedback few-shots).
 *   **Similar Issues:** Detects likely duplicates during creation.
 *   **AI Summary:** Generates per-issue summary + next steps.
 *   **AI Filters:** Natural language filters in List View.
@@ -103,8 +192,14 @@ Consistent across Board, List, and Calendar:
 
 ### 5.2 "Email to Task" (Automatic)
 1. User enables **"Email Automation"** in User Settings.
-2. System polls the inbox every minute for emails from the last 3 days, filtering out already processed ones using unique Message-IDs.
+2. System polls the inbox every minute for emails from the last **7 days**, filtering out already processed ones using unique Message-IDs.
 3. AI processes each email → creates a task in the **General** project, assigned to the user.
+
+### 5.5 Rate Schedule / Priority (Feedback)
+1. User opens an issue (Board / List / Calendar).
+2. In Issue Detail, under **Due Date**, clicks **Feedback**.
+3. Chooses schedule and/or priority ratings (optional comment) → **Submit**.
+4. Modal stays open; toast confirms; preferences update for future AI Schedule / email / triage.
 
 
 ### 5.3 "Plan to Execution"

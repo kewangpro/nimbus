@@ -135,7 +135,7 @@ Always run migrations before deploying new code:
 alembic upgrade head
 ```
 
-The `docker compose exec backend alembic upgrade head` command can be added to CI/CD pipelines to automate this step.
+This applies schema changes such as `task_feedback` and `users.preferences` (task Feedback learning). The `docker compose exec backend alembic upgrade head` command can be added to CI/CD pipelines to automate this step.
 
 ---
 

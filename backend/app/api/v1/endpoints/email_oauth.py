@@ -186,8 +186,12 @@ async def create_task_from_email(
         if full_body:
             body_to_process = full_body
     
-    # Process with AI
-    task_data_raw = await email_processor.extract_task(subject, body_to_process)
+    # Process with AI (include learned user preferences when available)
+    task_data_raw = await email_processor.extract_task(
+        subject,
+        body_to_process,
+        preferences=getattr(current_user, "preferences", None) or {},
+    )
     
     # Extract task data dictionary safely
     if isinstance(task_data_raw, list):
@@ -319,8 +323,12 @@ async def create_tasks_bulk(
             if full_body:
                 body_to_process = full_body
         
-        # Process with AI
-        task_data_raw = await email_processor.extract_task(subject, body_to_process)
+        # Process with AI (include learned user preferences when available)
+        task_data_raw = await email_processor.extract_task(
+            subject,
+            body_to_process,
+            preferences=getattr(current_user, "preferences", None) or {},
+        )
         
         # Ensure we have a list of task data even if AI returned a single object
         tasks_to_create = []

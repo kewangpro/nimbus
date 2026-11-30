@@ -29,6 +29,7 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.issue import Issue
 from app.models.audit_log import AuditLog
+from app.models.task_feedback import TaskFeedback  # noqa: F401 — register metadata
 
 # Use SQLite for testing
 SQLALCHEMY_DATABASE_URL = "sqlite+aiosqlite:///:memory:"

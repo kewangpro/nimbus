@@ -2,9 +2,19 @@ import pytest
 from unittest.mock import patch
 from app.core import ai
 
+
+def _patch_in_process_generate(**kwargs):
+    """Force in-process path so tests are not affected by MLX_BASE_URL."""
+    return (
+        patch("app.core.ai._mlx_server_url", return_value=None),
+        patch("app.core.ai._sync_generate", **kwargs),
+    )
+
+
 @pytest.mark.asyncio
 async def test_generate_completion_success():
-    with patch("app.core.ai._sync_generate", return_value="AI Response") as mock_sync_gen:
+    server_patch, sync_patch = _patch_in_process_generate(return_value="AI Response")
+    with server_patch, sync_patch as mock_sync_gen:
         res = await ai.generate_completion("Test prompt", "System prompt")
         assert res == "AI Response"
         mock_sync_gen.assert_called_once_with(
@@ -14,7 +24,8 @@ async def test_generate_completion_success():
 
 @pytest.mark.asyncio
 async def test_generate_completion_with_max_tokens():
-    with patch("app.core.ai._sync_generate", return_value="AI Response") as mock_sync_gen:
+    server_patch, sync_patch = _patch_in_process_generate(return_value="AI Response")
+    with server_patch, sync_patch as mock_sync_gen:
         res = await ai.generate_completion("Test prompt", "System prompt", max_tokens=512)
         assert res == "AI Response"
         mock_sync_gen.assert_called_once_with(
@@ -25,12 +36,13 @@ async def test_generate_completion_with_max_tokens():
 @pytest.mark.asyncio
 async def test_generate_completion_fallback():
     # Simulate primary model failing and fallback model succeeding
-    def side_effect(prompt, system_prompt, model_name):
+    def side_effect(prompt, system_prompt, model_name, max_tokens=4096):
         if model_name == ai.CHAT_MODEL:
             raise ValueError("GPU out of memory")
         return "Fallback Response"
 
-    with patch("app.core.ai._sync_generate", side_effect=side_effect) as mock_sync_gen:
+    server_patch, sync_patch = _patch_in_process_generate(side_effect=side_effect)
+    with server_patch, sync_patch as mock_sync_gen:
         res = await ai.generate_completion("Test prompt", "System prompt")
         assert res == "Fallback Response"
         assert mock_sync_gen.call_count == 2
@@ -42,7 +54,8 @@ async def test_generate_completion_fallback():
 
 @pytest.mark.asyncio
 async def test_generate_completion_all_fail():
-    with patch("app.core.ai._sync_generate", side_effect=ValueError("GPU failure")):
+    server_patch, sync_patch = _patch_in_process_generate(side_effect=ValueError("GPU failure"))
+    with server_patch, sync_patch:
         res = await ai.generate_completion("Test prompt", "System prompt")
         assert res is None
 

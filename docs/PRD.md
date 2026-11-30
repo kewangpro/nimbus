@@ -42,7 +42,8 @@ An **AI-Native OS for software delivery**. Unlike legacy tools where AI is a plu
 
 ### 2.4 AI-Native Core (Local MLX + Llama 3)
 *   **AI Project Planner:** Converts unstructured text into structured tasks with auto-scheduled due dates.
-*   **AI Scheduler:** Redistributes open (non-done, non-canceled) tasks across the next 10 business days using the same placement engine as new-email tasks (content deadlines, time-sensitive early placement, lightest-day load balance). **Overdue tasks (due before today) are skipped.** Processes in batches of **20**, scalable to 150. The calendar focuses on the active 2-week sprint window with an outlier indicator.
+*   **AI Scheduler:** Redistributes open (non-done, non-canceled) tasks across the next 10 business days using the same placement engine as new-email tasks (content deadlines, time-sensitive early placement, lightest-day load balance, learned user preferences). **Overdue tasks (due before today) are skipped.** Processes in batches of **20**, scalable to 150. The calendar focuses on the active 2-week sprint window with an outlier indicator.
+*   **Task Feedback:** Issue detail **Schedule & priority feedback** control under Due Date (independent of Complete / AI Summary) lets users rate schedule/priority quality; ratings update `User.preferences` and improve future placement and triage for that user.
 *   **Smart Search:** Semantic search using `pgvector` cosine distance.
 *   **Auto-Triage:** Suggests issue priority using Llama 3.2 via MLX.
 *   **Similar Issues:** Detects likely duplicates during issue creation.

@@ -10,8 +10,17 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.crud import crud_issue
+from app.core.feedback_learning import (
+    sprint_pool_size,
+    user_prefers_early_for_content,
+)
 
 SPRINT_WEEKDAYS = 10
+
+# Placement reasons for audits / feedback context
+REASON_PINNED_DEADLINE = "pinned_deadline"
+REASON_PREFER_EARLY = "prefer_early"
+REASON_LOAD_BALANCE = "load_balance"
 
 # Keyword-anchored deadlines only — ignore bare newsletter/publication dates.
 _DEADLINE_PATTERNS = [
@@ -243,13 +252,18 @@ def choose_sprint_due_date(
     load_by_day: dict[date, int],
     *,
     prefer_early: bool = False,
+    pool_size: Optional[int] = None,
 ) -> date:
     """Keep in-sprint deadlines; otherwise place on the lightest weekday."""
     sprint_end = weekdays[-1]
     if extracted is not None and today <= extracted <= sprint_end:
         snapped = snap_deadline_to_sprint_weekday(extracted, weekdays)
         return snapped or extracted
-    pool = weekdays[:2] if prefer_early else weekdays
+    if prefer_early:
+        pool = weekdays[:2]
+    else:
+        size = pool_size if pool_size is not None else len(weekdays)
+        pool = weekdays[: max(1, min(size, len(weekdays)))]
     min_load = min(load_by_day.get(day, 0) for day in pool)
     for day in pool:
         if load_by_day.get(day, 0) == min_load:
@@ -257,7 +271,7 @@ def choose_sprint_due_date(
     return weekdays[0]
 
 
-def place_on_sprint(
+def place_on_sprint_with_reason(
     *,
     today: date,
     weekdays: list[date],
@@ -266,7 +280,8 @@ def place_on_sprint(
     priority: Any = None,
     content_text: Optional[str] = None,
     extracted_due: Any = None,
-) -> date:
+    preferences: Optional[dict] = None,
+) -> tuple[date, str]:
     """Single placement path used by email create and AI Schedule."""
     deadline = resolve_placement_deadline(
         today=today,
@@ -278,13 +293,52 @@ def place_on_sprint(
     prefer_early = str(priority or "").lower() in ("urgent", "high")
     if not prefer_early and deadline is None:
         prefer_early = content_prefers_early(content_text, today)
-    return choose_sprint_due_date(
+    if not prefer_early and deadline is None:
+        prefer_early = user_prefers_early_for_content(preferences, content_text)
+
+    pool_size = sprint_pool_size(preferences, default=len(weekdays))
+    chosen = choose_sprint_due_date(
         deadline,
         today,
         weekdays,
         load_by_day,
         prefer_early=prefer_early,
+        pool_size=pool_size,
     )
+
+    sprint_end = weekdays[-1]
+    if deadline is not None and today <= deadline <= sprint_end:
+        reason = REASON_PINNED_DEADLINE
+    elif prefer_early:
+        reason = REASON_PREFER_EARLY
+    else:
+        reason = REASON_LOAD_BALANCE
+    return chosen, reason
+
+
+def place_on_sprint(
+    *,
+    today: date,
+    weekdays: list[date],
+    load_by_day: dict[date, int],
+    tz: ZoneInfo,
+    priority: Any = None,
+    content_text: Optional[str] = None,
+    extracted_due: Any = None,
+    preferences: Optional[dict] = None,
+) -> date:
+    """Single placement path used by email create and AI Schedule."""
+    chosen, _ = place_on_sprint_with_reason(
+        today=today,
+        weekdays=weekdays,
+        load_by_day=load_by_day,
+        tz=tz,
+        priority=priority,
+        content_text=content_text,
+        extracted_due=extracted_due,
+        preferences=preferences,
+    )
+    return chosen
 
 
 async def weekday_loads(
@@ -315,6 +369,42 @@ async def weekday_loads(
     return counts
 
 
+async def resolve_task_due_date_with_reason(
+    db: AsyncSession,
+    user: Any,
+    *,
+    priority: Any = None,
+    content_text: Optional[str] = None,
+    extracted_due: Any = None,
+    now: Optional[datetime] = None,
+    load_by_day: Optional[dict[date, int]] = None,
+    exclude_issue_ids: Optional[Iterable[UUID]] = None,
+) -> tuple[datetime, str]:
+    """
+    Shared due-date resolver for new email tasks and AI Schedule.
+    Returns (due_datetime, placement_reason).
+    """
+    tz = zoneinfo_for_user(user)
+    now_local = now.astimezone(tz) if now else datetime.now(tz)
+    today = now_local.date()
+    weekdays = next_weekdays(today, SPRINT_WEEKDAYS)
+    loads = load_by_day if load_by_day is not None else await weekday_loads(
+        db, user, weekdays, tz, exclude_issue_ids=exclude_issue_ids
+    )
+    preferences = getattr(user, "preferences", None) or {}
+    chosen, reason = place_on_sprint_with_reason(
+        today=today,
+        weekdays=weekdays,
+        load_by_day=loads,
+        tz=tz,
+        priority=priority,
+        content_text=content_text,
+        extracted_due=extracted_due,
+        preferences=preferences,
+    )
+    return datetime.combine(chosen, time.min, tzinfo=tz), reason
+
+
 async def resolve_task_due_date(
     db: AsyncSession,
     user: Any,
@@ -329,23 +419,17 @@ async def resolve_task_due_date(
     """
     Shared due-date resolver for new email tasks and AI Schedule.
     """
-    tz = zoneinfo_for_user(user)
-    now_local = now.astimezone(tz) if now else datetime.now(tz)
-    today = now_local.date()
-    weekdays = next_weekdays(today, SPRINT_WEEKDAYS)
-    loads = load_by_day if load_by_day is not None else await weekday_loads(
-        db, user, weekdays, tz, exclude_issue_ids=exclude_issue_ids
-    )
-    chosen = place_on_sprint(
-        today=today,
-        weekdays=weekdays,
-        load_by_day=loads,
-        tz=tz,
+    due, _ = await resolve_task_due_date_with_reason(
+        db,
+        user,
         priority=priority,
         content_text=content_text,
         extracted_due=extracted_due,
+        now=now,
+        load_by_day=load_by_day,
+        exclude_issue_ids=exclude_issue_ids,
     )
-    return datetime.combine(chosen, time.min, tzinfo=tz)
+    return due
 
 
 # Backward-compatible alias used by email paths / older tests

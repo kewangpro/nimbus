@@ -312,8 +312,12 @@ async def process_email_source(db: AsyncSession, user: User, retry: bool = True)
 
                     body = extract_email_body_from_message(msg)
 
-                    # Process with AI
-                    task_data = await email_processor.extract_task(subject, body)
+                    # Process with AI (include learned user preferences when available)
+                    task_data = await email_processor.extract_task(
+                        subject,
+                        body,
+                        preferences=getattr(user, "preferences", None) or {},
+                    )
                     if task_data is None:
                         logger.warning(f"AI extraction failed for email '{subject}' (msg_id {msg_id}). Falling back to raw task creation.")
                         # Fallback: create a single task from the email subject/body
