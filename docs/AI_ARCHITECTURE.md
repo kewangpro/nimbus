@@ -6,28 +6,31 @@ The AI layer is **additive** — the core project management system works withou
 Email intelligence is powered by the same AI pipeline: incoming emails are parsed and structured by the default chat model into tasks, using the user's IMAP inbox via XOAUTH2. Sprint day placement is **deterministic** (`app.core.scheduling`) — shared by email create and AI Schedule — and improves from per-user **Feedback** preferences without fine-tuning model weights.
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph chat [Chat LLM via MLX]
+    direction LR
     plan[AI Plan]
     triage[Triage]
     summary[Summary]
     emailExtract[Email extract]
     filters[NL filters]
   end
-  subgraph place [Shared placement app.core.scheduling]
+  subgraph place [Shared placement]
+    direction LR
     resolve[resolve_task_due_date]
     placeFn[place_on_sprint]
+    resolve --> placeFn
   end
   subgraph learn [Feedback learning]
-    btn[Issue Feedback button]
+    direction LR
+    btn[Issue Feedback]
     table[task_feedback]
     prefs[User.preferences]
+    btn --> table --> prefs
   end
   emailExtract --> resolve
-  plan -.->|suggested dates then issues| resolve
   scheduleBtn[AI Schedule] --> resolve
-  resolve --> placeFn
-  btn --> table --> prefs
+  plan -.-> resolve
   prefs --> placeFn
   prefs --> emailExtract
   prefs --> triage
@@ -128,12 +131,12 @@ CREATE TABLE task_feedback (
     *   **Provenance:** AI Schedule audits include `previous_due_date`, `new_due_date`, and `placement_reason` (`pinned_deadline` | `prefer_early` | `load_balance`).
 
 ```mermaid
-flowchart TD
-  start[Content + priority + User.preferences] --> deadline{Keyword deadline in text?}
-  deadline -->|yes| pin[Pin to sprint weekday reason pinned_deadline]
-  deadline -->|no| early{Urgent/high OR time-sensitive OR learned prefer_early?}
-  early -->|yes| earlyDays[Lightest of first 2 weekdays reason prefer_early]
-  early -->|no| pool[Lightest day in sprint pool 10 or 5 if shrink_pool reason load_balance]
+flowchart LR
+  start[Content + priority + prefs] --> deadline{Keyword deadline?}
+  deadline -->|yes| pin[Pin weekday pinned_deadline]
+  deadline -->|no| early{Prefer early?}
+  early -->|yes| earlyDays[First 2 weekdays prefer_early]
+  early -->|no| pool[Lightest in pool load_balance]
   pin --> due[due_date]
   earlyDays --> due
   pool --> due
@@ -150,8 +153,8 @@ flowchart TD
 flowchart LR
   modal[Issue detail Feedback] -->|POST /feedback/task| upsert[Upsert task_feedback]
   upsert --> agg[recompute User.preferences]
-  agg --> sched[place_on_sprint early / shrink pool]
-  agg --> prompts[Email extract + triage few-shots]
+  agg --> sched[place_on_sprint]
+  agg --> prompts[Email + triage few-shots]
 ```
 
 ### 4.4 Semantic Search
@@ -236,14 +239,14 @@ flowchart LR
    - Transient network/timeout errors during message processing leave the email `UNSEEN` and abort the remaining batch, allowing the 60-second worker to automatically retry.
 
 ```mermaid
-flowchart TD
-  poll[Poll UNSEEN SINCE 7d] --> hdr[Header Message-ID check]
+flowchart LR
+  poll[Poll UNSEEN 7d] --> hdr{Message-ID new?}
   hdr -->|seen| skip[Skip]
   hdr -->|new| body[Fetch body]
-  body --> extract[email_processor + preference few-shots]
-  extract -->|empty| ignore[email.ignored + Seen]
+  body --> extract[email_processor + few-shots]
+  extract -->|empty| ignore[email.ignored]
   extract -->|task| place[resolve_task_due_date]
-  place --> create[Create issue + IssueSummary]
+  place --> create[Create issue + summary]
   create --> audit[email.task_created + Seen]
   audit --> embed[Embedding]
 ```
