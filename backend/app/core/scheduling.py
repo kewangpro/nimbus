@@ -10,10 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.crud import crud_issue
-from app.core.feedback_learning import (
-    sprint_pool_size,
-    user_prefers_early_for_content,
-)
+from app.core.feedback_learning import topic_schedule_constraint
 
 SPRINT_WEEKDAYS = 10
 
@@ -132,10 +129,73 @@ def _parse_month_day(raw: str, today: date) -> Optional[date]:
     return None
 
 
+_MONTH = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_MENTIONED_DATE_RE = re.compile(
+    rf"\b(?:(?:mon|tues|tue|wednes|wed|thurs|thur|thu|fri|sat|sun)(?:day)?\s*,?\s+)?"
+    rf"({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_DEADLINE_CUE_RE = re.compile(
+    r"\b(?:ends?|ending|through|thru|until|till|before|deadline|due|"
+    r"expires?|expiring|expiration|valid|closes?|closing|by|offer|sale)\b",
+    re.IGNORECASE,
+)
+_RANGE_START_RE = re.compile(r"\s*(?:to|through|until|till|-)\b", re.IGNORECASE)
+_REL_DAYS_RE = re.compile(r"\b(?:next|within|in)\s+(\d{1,2})\s+days?\b", re.IGNORECASE)
+_REL_HOURS_RE = re.compile(
+    r"\b(\d{1,3})\s*-\s*hour\b|\b(?:within|in|next)\s+(\d{1,3})\s+hours?\b",
+    re.IGNORECASE,
+)
+
+
+def _month_number(name: str) -> Optional[int]:
+    key = name.lower()[:3]
+    months = {
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+        "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    return months.get(key)
+
+
+def _date_from_parts(
+    month: int,
+    day: int,
+    year: Optional[int],
+    today: date,
+) -> Optional[date]:
+    try:
+        if year is None:
+            candidate = date(today.year, month, day)
+            if candidate < today:
+                candidate = date(today.year + 1, month, day)
+            return candidate
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _cued(text: str, start: int) -> bool:
+    window = text[max(0, start - 90):start]
+    return _DEADLINE_CUE_RE.search(window) is not None or re.search(r"\bto\s+$", window, re.I) is not None
+
+
 def extract_deadline_hint(text: Optional[str], today: date) -> Optional[date]:
-    """Return an explicit actionable deadline from title/description, if any."""
+    """Earliest date the text treats as a deadline.
+
+    A date counts when deadline language sits just before it
+    ("ends Friday, December 4", "through Jan 31, 2027", "submit by 2026-10-15")
+    or the text gives a short relative window ("next 3 days", "72-hour").
+    Bare publication dates and calendar lists are ignored. The start of a
+    "from DATE to DATE" range is ignored so the end date is the constraint.
+    """
     if not text:
         return None
+    candidates: list[date] = []
+
     for pattern in _DEADLINE_PATTERNS:
         match = pattern.search(text)
         if not match:
@@ -143,12 +203,53 @@ def extract_deadline_hint(text: Optional[str], today: date) -> Optional[date]:
         raw = match.group(1).strip()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
             try:
-                return datetime.strptime(raw, "%Y-%m-%d").date()
+                candidates.append(datetime.strptime(raw, "%Y-%m-%d").date())
             except ValueError:
                 continue
+            continue
         parsed = _parse_month_day(raw, today)
         if parsed:
-            return parsed
+            candidates.append(parsed)
+
+    for match in _MENTIONED_DATE_RE.finditer(text):
+        if _RANGE_START_RE.match(text[match.end():match.end() + 24]):
+            continue
+        if not _cued(text, match.start()):
+            continue
+        month = _month_number(match.group(1))
+        if month is None:
+            continue
+        year = int(match.group(3)) if match.group(3) else None
+        parsed = _date_from_parts(month, int(match.group(2)), year, today)
+        if parsed:
+            candidates.append(parsed)
+
+    for match in _ISO_DATE_RE.finditer(text):
+        if not _cued(text, match.start()):
+            continue
+        try:
+            candidates.append(date(int(match.group(1)), int(match.group(2)), int(match.group(3))))
+        except ValueError:
+            continue
+
+    for match in _REL_DAYS_RE.finditer(text):
+        days = int(match.group(1))
+        if 1 <= days <= 14:
+            candidates.append(today + timedelta(days=days))
+
+    for match in _REL_HOURS_RE.finditer(text):
+        hours = int(match.group(1) or match.group(2))
+        if 1 <= hours <= 24 * 14:
+            candidates.append(today + timedelta(days=max(1, (hours + 23) // 24)))
+
+    if not candidates:
+        return None
+    upcoming = [d for d in candidates if d >= today]
+    if upcoming:
+        return min(upcoming)
+    recent = [d for d in candidates if d >= today - timedelta(days=14)]
+    if recent:
+        return max(recent)
     return None
 
 
@@ -252,6 +353,7 @@ def choose_sprint_due_date(
     load_by_day: dict[date, int],
     *,
     prefer_early: bool = False,
+    prefer_late: bool = False,
     pool_size: Optional[int] = None,
 ) -> date:
     """Keep in-sprint deadlines; otherwise place on the lightest weekday."""
@@ -261,6 +363,8 @@ def choose_sprint_due_date(
         return snapped or extracted
     if prefer_early:
         pool = weekdays[:2]
+    elif prefer_late and len(weekdays) > 2:
+        pool = weekdays[2:]
     else:
         size = pool_size if pool_size is not None else len(weekdays)
         pool = weekdays[: max(1, min(size, len(weekdays)))]
@@ -290,20 +394,37 @@ def place_on_sprint_with_reason(
         content_text=content_text,
         extracted_due=extracted_due,
     )
-    prefer_early = str(priority or "").lower() in ("urgent", "high")
+    sprint_end = weekdays[-1]
+    # A date inside the sprint is pinned. A date that just passed (within two
+    # weeks) means this task is already late, so place it as soon as possible.
+    # Older dates, including a stale extracted due date, are ignored.
+    elapsed = False
+    if deadline is not None and deadline < today:
+        elapsed = deadline >= today - timedelta(days=14)
+        deadline = None
+    elif deadline is not None and deadline > sprint_end:
+        deadline = None
+
+    topic = topic_schedule_constraint(preferences, content_text)
+    prefer_early = elapsed or str(priority or "").lower() in ("urgent", "high")
     if not prefer_early and deadline is None:
         prefer_early = content_prefers_early(content_text, today)
-    if not prefer_early and deadline is None:
-        prefer_early = user_prefers_early_for_content(preferences, content_text)
+    if not prefer_early and deadline is None and topic and topic.prefer_early:
+        prefer_early = True
+    prefer_late = (
+        deadline is None
+        and not prefer_early
+        and topic is not None
+        and topic.prefer_late
+    )
 
-    pool_size = sprint_pool_size(preferences, default=len(weekdays))
     chosen = choose_sprint_due_date(
         deadline,
         today,
         weekdays,
         load_by_day,
         prefer_early=prefer_early,
-        pool_size=pool_size,
+        prefer_late=prefer_late,
     )
 
     sprint_end = weekdays[-1]

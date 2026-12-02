@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from typing import Dict, Any, Optional
 from app.core import ai
-from app.core.feedback_learning import few_shot_prompt_block
+from app.core.feedback_learning import apply_topic_priority, few_shot_prompt_block
 from app.schemas.issue import IssueCreate
 from app.models.issue import IssuePriority
 
@@ -32,7 +32,8 @@ class EmailProcessor:
             body = body[:max_body_len] + "\n\n... [Email body truncated by Nimbus for length] ..."
 
         current_date = datetime.now().strftime("%Y-%m-%d")
-        few_shots = few_shot_prompt_block(preferences)
+        content_text = f"{subject}\n{body}"
+        few_shots = few_shot_prompt_block(preferences, content_text)
         few_shot_block = f"\n\n{few_shots}\n" if few_shots else ""
         system_prompt = (
             f"{self.base_system_prompt}\n\n"
@@ -59,6 +60,12 @@ class EmailProcessor:
             if not task_data:
                 return {}
             if "title" in task_data:
+                if preferences:
+                    task_data["priority"] = apply_topic_priority(
+                        preferences,
+                        content_text,
+                        task_data.get("priority"),
+                    )
                 return task_data
         return None
 

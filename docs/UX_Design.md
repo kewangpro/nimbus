@@ -156,14 +156,14 @@ Primary surface for editing a task, AI Summary, dependencies, and **Schedule & p
 
 #### 📅 AI Schedule
 *   **Location:** Calendar view "AI Schedule" button.
-*   **Interaction:** One click to redistribute open/unscheduled tasks across the next 10 business days using the same placement rules as new-email tasks — pinned content deadlines, early days for urgent/high, time-sensitive content (e.g. upcoming earnings), and learned Feedback preferences, otherwise lightest-day balance (scalable up to 150). Displays real-time progress bar with live task counters (polling `/ai/schedule/progress`) and live 4-second calendar polling. **Overdue tasks are skipped** to respect their original deadlines.
+*   **Interaction:** One click to redistribute open/unscheduled tasks across the next 10 business days using the same placement rules as new-email tasks — a date the task mentions as a bound is pinned, urgent/high and time-sensitive content prefer early days, and Feedback applies only to tasks that share a phrase with the rated one. Everything else uses lightest-day balance (scalable up to 150). Displays real-time progress bar with live task counters (polling `/ai/schedule/progress`) and live 4-second calendar polling. **Overdue tasks are skipped** to respect their original deadlines.
 
 #### 🔎 Smart Search
 *   **Location:** Global header "Smart Search..." input.
 *   **Interaction:** Semantic search across all issues using vector embeddings.
 
 #### 🪄 Other AI Tools (in Issue Detail / Create dialogs)
-*   **Schedule & priority feedback:** Control under **Due Date** on the issue detail modal (not tied to Complete or AI Summary). Rates whether schedule/priority feel right (`Looks good` / too late|early / too high|low); optional comment; upserts per user+issue and trains future scheduling/triage preferences.
+*   **Schedule & priority feedback:** Control under **Due Date** on the issue detail modal (not tied to Complete or AI Summary). Rates whether schedule/priority feel right (`Looks good` / too late|early / too high|low). The rating applies only to later tasks that share a phrase with this one. A date written in the email is what pins the due date.
 *   **Auto-Triage:** Suggests priority on new issues (prompt may include user Feedback few-shots).
 *   **Similar Issues:** Detects likely duplicates during creation.
 *   **AI Summary:** Generates per-issue summary + next steps.

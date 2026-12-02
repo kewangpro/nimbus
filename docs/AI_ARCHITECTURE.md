@@ -98,7 +98,7 @@ CREATE TABLE task_feedback (
 );
 ```
 
-**User preferences** (aggregated learning state on `users.preferences` JSONB): `schedule.late_bias`, `schedule.prefer_early_keywords`, `schedule.shrink_pool`, `priority.email_default_shift`, `examples[]`, `feedback_count`.
+**User preferences** (aggregated learning state on `users.preferences` JSONB): `schedule.topic_rules` (phrases from the rated title, plus that task's schedule and priority rating), `examples[]`, `feedback_count`. A rating applies only when later text contains one of those phrases. Dates come from the task text, not from a holiday list.
 
 ---
 
@@ -108,7 +108,7 @@ CREATE TABLE task_feedback (
 *   **Input:** Issue `title` + `description`.
 *   **Output:** Suggested `priority` (`URGENT`, `HIGH`, `MEDIUM`, `LOW`).
 *   **Trigger:** Wand (🪄) button in Create Issue dialog.
-*   **Learning:** When present, `User.preferences.examples` from task Feedback are appended as few-shots so priority suggestions track user corrections.
+*   **Learning:** Few-shots from `User.preferences.examples` are appended only when the new title and description share a phrase with a rated task. A matching "too high" or "too low" rating also shifts the suggested priority by one step.
 
 ### 4.2 AI Project Planner
 *   **Input:** Unstructured natural language plan.
@@ -122,17 +122,17 @@ CREATE TABLE task_feedback (
 *   **Output:** Optimized `due_date` for every issue in the pool.
 *   **Logic:**
     *   **Capacity:** Scalable to **150 tasks**, processed in batches of 20 for progress commits.
-    *   **Content Deadlines:** Explicit actionable deadlines in task/email text (e.g. "submit by 2026-10-15") are pinned to that sprint weekday. Newsletter publication/sent dates without deadline keywords are ignored (not pinned).
+    *   **Content Deadlines:** A date the text treats as a bound is pinned to that sprint weekday (or the previous weekday when it falls on a weekend). Examples: "submit by 2026-10-15", "ends Friday, December 4", "through Jan 31, 2027", "valid through November 28, 2026", "next 3 days", "within 48 hours". The end of a "from … to …" range is the bound. Newsletter publication dates and bare calendar lists are not pinned. A bound within the last 14 days schedules that task on the soonest sprint day; an older date is ignored. A bound after the sprint leaves the task on normal balance, because every sprint day is already before it.
     *   **Time-Sensitive Early Placement:** Without a pinable deadline, urgent/high priority and time-sensitive content (e.g. upcoming earnings calendars, reminders, near/past event `MM/DD` dates) prefer the first two weekdays so they do not land late in the sprint.
-    *   **Learned preferences:** Per-user `User.preferences` aggregated from issue-detail **Feedback** (`task_feedback`) can force early placement or shrink the load-balance pool; few-shots are injected into email extract and triage prompts.
-    *   **Total Sprint Balance:** Other tasks go to the lightest weekday across the 10-day sprint (or a shorter pool when the user has a high late-bias). Far-future and unscheduled tasks are placed first.
+    *   **Learned preferences:** Each rating is stored as phrases from that task only. "Too late" pulls matching text earlier; "too early" pushes matching text later; "too high" / "too low" shift priority one step for matching text. Unrelated tasks are unchanged. Few-shots are added to email extract and triage only when the new text shares a phrase with the example.
+    *   **Total Sprint Balance:** Tasks without a deadline, time-sensitive flag, or matching topic rule go to the lightest weekday across the full 10-day sprint. Far-future and unscheduled tasks are placed first.
     *   **Live UI Updates & Sprint Bounding:** The frontend polls `GET /issues/` every 4 seconds while the schedule request is in-flight. The sprint view is bounded to a 2-week window with an indicator for tasks outside the plan.
     *   **Real-Time Progress Endpoint:** Exposes `GET /api/v1/ai/schedule/progress` returning `{ "status": "idle" | "running" | "done", "processed": int, "total": int, "percent": int }` polled every 750ms by the frontend.
     *   **Provenance:** AI Schedule audits include `previous_due_date`, `new_due_date`, and `placement_reason` (`pinned_deadline` | `prefer_early` | `load_balance`).
 
 ```mermaid
 flowchart LR
-  start[Content + priority + prefs] --> deadline{Keyword deadline?}
+  start[Content + priority + prefs] --> deadline{In-sprint bound date?}
   deadline -->|yes| pin[Pin weekday pinned_deadline]
   deadline -->|no| early{Prefer early?}
   early -->|yes| earlyDays[First 2 weekdays prefer_early]
@@ -145,8 +145,8 @@ flowchart LR
 ### 4.3.1 Task Feedback Learning Loop
 *   **UI:** Issue detail modal — **Schedule & priority feedback** block under Due Date (separate from Complete and AI Summary).
 *   **Capture:** **Feedback** button → `POST /feedback/task` (upsert per user+issue) with `schedule_rating` / `priority_rating`, optional comment, and a context snapshot (due date, priority, source, last AI placement meta).
-*   **Aggregate:** On write, recompute `User.preferences` (`late_bias`, `prefer_early_keywords`, `shrink_pool`, `examples`, priority shift hints).
-*   **Apply:** Shared `place_on_sprint` reads preferences; email extraction and `/ai/triage` append few-shot examples. No model fine-tuning in v1.
+*   **Aggregate:** On write, recompute `User.preferences` topic rules from each rated title. Schedule and priority ratings are stored on those phrases. There is no global rate and no named-holiday calendar.
+*   **Apply:** `place_on_sprint` honors a matching topic rule and leaves other tasks on the full sprint. Mentioned dates in the task text are pinned whether or not the user has rated that task. Email extraction and `/ai/triage` append few-shots only for matching phrases, and apply a one-step priority shift only for a matching priority rating.
 *   **APIs:** `POST /feedback/task`, `GET /feedback/task/{issue_id}`.
 
 ```mermaid
@@ -190,8 +190,8 @@ flowchart LR
     *   **Task Description:** Stores the original email body to preserve full email context. All emails pass through `app.core.email_utils.extract_email_body_from_message` to strip `<style>`/`<script>` blocks, normalize whitespace, and detect/recover readable text from emails that dump CSS stylesheets into plain text.
     *   **AI Summary (`IssueSummary`):** Stores the AI-generated concise summary and key takeaways, which is linked to the issue and immediately rendered under the **AI Summary** section in the UI.
 *   **Prompting Strategy:** Uses an advanced system prompt with explicit **negative constraints** (ignore boilerplate, marketing footers, "Unsubscribe" links) and **few-shot examples** of both actionable tasks and non-actionable advertisements (which should return `{}`).
-*   **Due Date Extraction Policy:** To prevent tasks from being created as already-overdue, the extractor only suggests `due_date` for a clear, explicit actionable deadline (e.g., "submit by July 15", "due next Tuesday"). Newsletter publication/sent dates and bare calendar lists are ignored (`null`). Final dating uses shared `app.core.scheduling`: keyword deadlines are pinned; time-sensitive content and learned preferences prefer early weekdays; everything else load-balances into the current 2-week sprint (pool may shrink when `shrink_pool` is set).
-*   **Learned few-shots:** When `User.preferences.examples` exist, they are appended to the email extraction system prompt so priority/scheduling judgments reflect prior Feedback.
+*   **Due Date Extraction Policy:** The model suggests `due_date` only for a clear actionable deadline. Final dating uses shared `app.core.scheduling`, which pins a date the email itself treats as a bound ("ends December 4", "through November 28", "submit by July 15", "next 3 days", "within 48 hours") and ignores publication dates and bare calendar lists. A bound within the last 14 days is placed on the soonest sprint day; an older date is ignored. Time-sensitive content with no such date prefers early weekdays. Feedback never invents a date; it only moves tasks that share a phrase with the rated task.
+*   **Learned few-shots:** Examples are appended only when the new email shares a phrase with a rated task. A matching "too high" or "too low" rating also shifts the extracted priority by one step.
 *   **Parsing Resilience:**
     *   **Level 1:** Standard JSON parse after pre-cleaning (removing markdown code blocks and trailing comments).
     *   **Level 2:** Fallback to `ast.literal_eval` to handle AI-generated "JSON" that uses single quotes.

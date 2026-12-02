@@ -12,7 +12,7 @@ from uuid import UUID
 
 from app.api import deps
 from app.core import ai
-from app.core.feedback_learning import few_shot_prompt_block
+from app.core.feedback_learning import apply_topic_priority, few_shot_prompt_block
 from app.core.scheduling import (
     SPRINT_WEEKDAYS,
     next_weekdays,
@@ -877,7 +877,9 @@ async def auto_triage(
     """
     Suggest priority and labels for an issue using LLM.
     """
-    few_shots = few_shot_prompt_block(getattr(current_user, "preferences", None) or {})
+    prefs = getattr(current_user, "preferences", None) or {}
+    content_text = f"{request.title}\n{request.description or ''}"
+    few_shots = few_shot_prompt_block(prefs, content_text)
     few_shot_block = f"\n\n{few_shots}\n" if few_shots else ""
     prompt = f"""
     Analyze the following software issue and suggest a Priority (LOW, MEDIUM, HIGH, URGENT) and a list of labels.
@@ -904,6 +906,7 @@ async def auto_triage(
     priority = data.get("priority", "MEDIUM").upper()
     if priority not in IssuePriority.__members__:
         priority = "MEDIUM"
+    priority = apply_topic_priority(prefs, content_text, priority).upper()
         
     labels = data.get("labels", [])
 

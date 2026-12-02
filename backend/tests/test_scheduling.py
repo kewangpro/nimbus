@@ -29,6 +29,58 @@ def test_extract_deadline_hint_month_day():
     assert extract_deadline_hint("Deadline: October 20, 2026", today) == date(2026, 10, 20)
 
 
+def test_extract_deadline_hint_sale_end_with_weekday():
+    today = date(2026, 12, 2)
+    text = "The sale ends Friday, December 4 at 11:59 PM PT."
+    assert extract_deadline_hint(text, today) == date(2026, 12, 4)
+
+
+def test_extract_deadline_hint_through_date_and_ignores_publication_dates():
+    today = date(2026, 12, 2)
+    assert extract_deadline_hint(
+        "Find a lower price? We'll honor a one-time price adjustment through Jan 31, 2027.",
+        today,
+    ) == date(2027, 1, 31)
+    assert extract_deadline_hint("TLDR MARKETING 2026-11-30", today) is None
+    assert extract_deadline_hint(
+        "Cybersecurity Threats & Vulnerabilities - June 24, 2026",
+        today,
+    ) is None
+
+
+def test_extract_deadline_hint_uses_range_end():
+    today = date(2026, 11, 10)
+    text = "Offers valid from November 15th, 2026 to December 6th, 2026."
+    assert extract_deadline_hint(text, today) == date(2026, 12, 6)
+
+
+def test_place_on_sprint_respects_mentioned_end_date():
+    today = date(2026, 12, 2)
+    weekdays = next_weekdays(today, SPRINT_WEEKDAYS)
+    tz = ZoneInfo("UTC")
+    loads = {d: 4 for d in weekdays}
+    loads[weekdays[-1]] = 0
+    sale = "Cyber Monday sale reminder. The sale ends Friday, December 4 at 11:59 PM PT."
+    pinned = place_on_sprint(
+        today=today,
+        weekdays=weekdays,
+        load_by_day=dict(loads),
+        tz=tz,
+        priority="medium",
+        content_text=sale,
+    )
+    other = place_on_sprint(
+        today=today,
+        weekdays=weekdays,
+        load_by_day=dict(loads),
+        tz=tz,
+        priority="medium",
+        content_text="Refactor logging helpers when convenient.",
+    )
+    assert pinned == date(2026, 12, 4)
+    assert other == weekdays[-1]
+
+
 def test_day_number_for_deadline_exact_and_weekend_snap():
     start = date(2026, 10, 12)
     weekdays = []

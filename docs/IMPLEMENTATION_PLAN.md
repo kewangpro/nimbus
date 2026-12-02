@@ -51,7 +51,7 @@
 
 ## Phase 5: Advanced AI & Planning ✅
 *   [x] **AI Project Planner:** Break down natural language into structured issues.
-*   [x] **AI Scheduler:** Redistribute open tasks (unscheduled, scheduled for today/future, or mis-scheduled far future) across next 10 business days via shared placement (`resolve_task_due_date` — content deadlines, time-sensitive early placement, lightest-day balance, learned `User.preferences`), in progress batches of 20, scalable to 150 tasks. Calendar updates live every 4s during the run. **Overdue tasks are skipped to prevent automatic rescheduling.**
+*   [x] **AI Scheduler:** Redistribute open tasks (unscheduled, scheduled for today/future, or mis-scheduled far future) across next 10 business days via shared placement (`resolve_task_due_date` — content deadlines, time-sensitive early placement, lightest-day balance, topic-specific Feedback rules), in progress batches of 20, scalable to 150 tasks. Calendar updates live every 4s during the run. **Overdue tasks are skipped to prevent automatic rescheduling.**
 *   [x] **Sprint Calendar:** Visual per-user 2-week sprint timeline with drag-and-drop rescheduling, bounding to 14 days max to avoid timeline sprawl, with quick indicator for tasks scheduled beyond the sprint.
 *   [x] **AI Summary:** Per-issue summary with next steps (cached by content hash).
 *   [x] **AI Filters:** Natural language to structured issue filters (List View).
@@ -239,5 +239,5 @@
 *   [x] **Email create order (bug fix):** Summary, Message-ID audit, and IMAP `\Seen` complete before embedding so a slow embed cannot leave orphan duplicates without an AI summary.
 *   [x] **Shared sprint placement:** Email create and AI Schedule both use `resolve_task_due_date` / `place_on_sprint` (content deadlines, time-sensitive early placement, lightest-day load balance; no chat completion for day buckets).
 *   [x] **Time-sensitive early placement:** Without a pinable deadline, urgent/high and time-sensitive content (e.g. upcoming earnings calendars, reminders, near/past event dates) prefer the first two weekdays so medium newsletter-style tasks do not land on day 10 of the sprint.
-*   [x] **Task feedback learning:** Issue detail Feedback button → `task_feedback` upsert + `User.preferences` aggregation; AI Schedule audits include placement provenance; preferences feed `place_on_sprint` and triage/email few-shots.
+*   [x] **Task feedback learning:** Issue detail Feedback button → `task_feedback` upsert + `User.preferences` phrase rules for that task's schedule and priority ratings. Mentioned dates in the task text are pinned by the scheduler. Few-shots and priority shifts apply only when the new text matches.
 *   [x] **Schedule provenance:** `ai_scheduler` and user `issue.update` audits record old/new due dates (and placement_reason for AI).
